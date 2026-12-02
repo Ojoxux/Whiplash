@@ -36,6 +36,7 @@ executable yasumi
       aeson
     , base
     , bytestring
+    , hal ==1.1
     , http-client
     , http-client-tls
     , http-types
