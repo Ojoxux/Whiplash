@@ -1,0 +1,76 @@
+name: Lambda ZIP
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lambda.yml'
+      - 'lambda/**'
+      - 'app/**'
+      - 'exe/**'
+      - 'test/**'
+      - 'data/**'
+      - 'yasumi.cabal'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/lambda.yml'
+      - 'lambda/**'
+      - 'app/**'
+      - 'exe/**'
+      - 'test/**'
+      - 'data/**'
+      - 'yasumi.cabal'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Update the configured ZIP Lambda function
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test the Lambda ZIP
+        run: docker build --platform linux/amd64 -f lambda/Dockerfile --output type=local,dest=dist-newstyle/lambda .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yasumi-lambda
+          path: dist-newstyle/lambda/lambda.zip
+          if-no-files-found: error
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: lambda
+    concurrency: lambda-deploy
+    permissions:
+      id-token: write
+    env:
+      FUNCTION_NAME: ${{ vars.LAMBDA_FUNCTION_NAME }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yasumi-lambda
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Update ZIP function code
+        run: |
+          : "${FUNCTION_NAME:?Set LAMBDA_FUNCTION_NAME in the lambda environment}"
+          config=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+            --query '{type:PackageType,runtime:Runtime,arch:Architectures,revision:RevisionId}' --output json)
+          if ! jq -e '.type == "Zip" and .runtime == "provided.al2023" and .arch == ["x86_64"]' <<< "$config" >/dev/null; then
+            echo "Expected an existing x86_64 ZIP function with runtime provided.al2023" >&2
+            exit 1
+          fi
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" \
+            --revision-id "$(jq -r '.revision' <<< "$config")" \
+            --zip-file fileb://lambda.zip --query LastUpdateStatus --output text
+          aws lambda wait function-updated --function-name "$FUNCTION_NAME"

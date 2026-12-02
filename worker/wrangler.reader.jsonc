@@ -1,0 +1,14 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "yasumi-calendar-reader",
+	"main": "src/calendarReader.ts",
+	"compatibility_date": "2026-08-27",
+	"workers_dev": true,
+	"preview_urls": false,
+	"kv_namespaces": [
+		{
+			"binding": "CALENDAR_KV",
+			"id": "d0d07e4312784cda87a52f6756fc50d1"
+		}
+	]
+}

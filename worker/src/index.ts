@@ -1,19 +1,17 @@
 import { validateCalendarConfig, type CalendarConfig } from "./calendar";
 import { adminPageHtml } from "./adminPage";
+import { getCalendar, KV_KEY } from "./calendarStorage";
 
 export interface Env {
   CALENDAR_KV: KVNamespace;
 }
-
-const KV_KEY = "calendar";
-const EMPTY_CONFIG: CalendarConfig = { closedDates: [], openDates: [] };
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/calendar" && request.method === "GET") {
-      return getCalendar(env);
+      return getCalendar(env.CALENDAR_KV);
     }
 
     if (url.pathname === "/admin" && request.method === "GET") {
@@ -23,7 +21,7 @@ export default {
     }
 
     if (url.pathname === "/admin/api/calendar" && request.method === "GET") {
-      return getCalendar(env);
+      return getCalendar(env.CALENDAR_KV);
     }
 
     if (url.pathname === "/admin/api/calendar" && request.method === "PUT") {
@@ -33,14 +31,6 @@ export default {
     return new Response("not found", { status: 404 });
   },
 };
-
-async function getCalendar(env: Env): Promise<Response> {
-  const raw = await env.CALENDAR_KV.get(KV_KEY);
-  const body = raw ?? JSON.stringify(EMPTY_CONFIG);
-  return new Response(body, {
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
 
 async function putCalendar(request: Request, env: Env): Promise<Response> {
   let parsed: unknown;

@@ -36,6 +36,7 @@ executable yasumi
       aeson
     , base
     , bytestring
+    , hal ==1.1
     , http-client
     , http-client-tls
     , http-types
@@ -49,7 +50,9 @@ test-suite calendar-tests
   default-language: GHC2021
   build-depends:
       base
+    , directory
     , japanese-holidays
+    , network
     , text
     , time
     , yasumi

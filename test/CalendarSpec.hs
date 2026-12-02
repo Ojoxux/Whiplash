@@ -7,19 +7,40 @@ import Calendar
   , DayEntry (..)
   , emptyCalendarConfig
   , isDayOff
+  , loadCalendar
   , readDay
   , todayMessage
   )
-import Data.Text (pack)
+import Control.Exception (bracket, finally)
+import Data.Text (Text, isInfixOf, pack)
+import qualified Data.Text.IO as TIO
 import Data.Time (Day)
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import Network.Socket
+  ( Family (AF_INET)
+  , SockAddr (SockAddrInet)
+  , SocketType (Stream)
+  , bind
+  , close
+  , defaultProtocol
+  , socket
+  , socketPort
+  , tupleToHostAddress
+  , withSocketsDo
+  )
+import System.Directory (getTemporaryDirectory, removeFile)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (exitFailure)
+import System.IO (SeekMode (AbsoluteSeek), hClose, hFlush, hSeek, openTempFile, stdout)
 
 main :: IO ()
-main =
-  if failures == []
+main = do
+  apiFailures <- calendarApiFailures
+  let allFailures = failures ++ apiFailures
+  if null allFailures
     then pure ()
     else do
-      mapM_ print failures
+      mapM_ print allFailures
       exitFailure
   where
     failures = concat
@@ -37,6 +58,44 @@ main =
       , [ "empty config: Sunday should be off" | not (isDayOff day20260712 emptyCalendarConfig) ]
       , [ "empty config: weekday without holiday should be school" | isDayOff day20260707 emptyCalendarConfig ]
       ]
+
+calendarApiFailures :: IO [String]
+calendarApiFailures = withSocketsDo $
+  bracket (socket AF_INET Stream defaultProtocol) close $ \endpoint -> do
+    -- A bound socket that is not listening gives a deterministic connection failure.
+    bind endpoint $ SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1))
+    port <- socketPort endpoint
+    let clientId = "calendar-test-client-id"
+        clientSecret = "calendar-test-client-secret"
+        env =
+          [ ("CALENDAR_API_URL", "http://127.0.0.1:" ++ show port ++ "/api/calendar")
+          , ("CF_ACCESS_CLIENT_ID", clientId)
+          , ("CF_ACCESS_CLIENT_SECRET", clientSecret)
+          , ("no_proxy", "127.0.0.1")
+          , ("NO_PROXY", "127.0.0.1")
+          ]
+    (result, output) <- foldr withEnv (captureCalendarLog loadCalendar) env
+    pure $
+      [ "API connection failure should fall back to the empty calendar" | result /= emptyCalendarConfig ]
+        ++ [ "API connection failure should emit a warning" | not ("warning: failed to fetch calendar:" `isInfixOf` output) ]
+        ++ [ "API warning should omit the Access client ID and secret" | any (\value -> pack value `isInfixOf` output) [clientId, clientSecret] ]
+
+withEnv :: (String, String) -> IO a -> IO a
+withEnv (key, value) action =
+  bracket (lookupEnv key) (maybe (unsetEnv key) (setEnv key)) $ \_ -> do
+    setEnv key value
+    action
+
+captureCalendarLog :: IO a -> IO (a, Text)
+captureCalendarLog action = do
+  tempDir <- getTemporaryDirectory
+  bracket (openTempFile tempDir "yasumi-calendar-test") (\(path, handle) -> hClose handle `finally` removeFile path) $
+    \(_, handle) ->
+      bracket (hDuplicate stdout) hClose $ \saved -> do
+        result <- (hDuplicateTo handle stdout >> action) `finally` (hFlush stdout `finally` hDuplicateTo saved stdout)
+        hSeek handle AbsoluteSeek 0
+        output <- TIO.hGetContents handle
+        pure (result, output)
 
 cfg :: CalendarConfig
 cfg =

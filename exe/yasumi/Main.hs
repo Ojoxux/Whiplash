@@ -3,9 +3,10 @@
 
 module Main (main) where
 
+import qualified AWS.Lambda.Runtime.Value as Lambda
 import Calendar (getTodayJST, isDayOff, loadCalendar, todayMessage)
 import Control.Exception (throwIO)
-import Data.Aeson (ToJSON, encode)
+import Data.Aeson (ToJSON, encode, object)
 import Data.ByteString.Char8 (pack)
 import Env (envFlag, requireEnv)
 import qualified Data.Text as T
@@ -14,9 +15,25 @@ import GHC.Generics (Generic)
 import Network.HTTP.Client
 import Network.HTTP.Client.TLS
 import Network.HTTP.Types (methodPost, statusCode)
+import System.Environment (lookupEnv, setEnv)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
 main :: IO ()
 main = do
+  runtimeApi <- lookupEnv "AWS_LAMBDA_RUNTIME_API"
+  case runtimeApi of
+    Nothing -> runYasumi
+    Just _ -> do
+      hSetBuffering stdout LineBuffering
+      calendarPath <- lookupEnv "CALENDAR_PATH"
+      taskRoot <- lookupEnv "LAMBDA_TASK_ROOT"
+      case (calendarPath, taskRoot) of
+        (Nothing, Just root) -> setEnv "CALENDAR_PATH" (root ++ "/data/calendar.json")
+        _ -> pure ()
+      Lambda.mRuntime $ \_ -> runYasumi >> pure (object [])
+
+runYasumi :: IO ()
+runYasumi = do
   day <- getTodayJST
   cfg <- loadCalendar
 
