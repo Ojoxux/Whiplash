@@ -12,7 +12,7 @@ module Calendar
   , todayMessage
   ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, fromException, try)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.:))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -83,19 +83,33 @@ loadCalendarFromFile = do
 
 loadCalendarFromApi :: String -> IO CalendarConfig
 loadCalendarFromApi url = do
-  result <- try (fetchCalendarBytes url) :: IO (Either SomeException BS.ByteString)
+  result <- try (fetchCalendarResponse url) :: IO (Either SomeException (Response BSL.ByteString))
   case result of
-    Left err -> do
-      TIO.putStrLn $ "warning: failed to fetch calendar from " <> T.pack url <> ": " <> T.pack (show err)
+    Left err -> warnAndFallback $ "failed to fetch calendar: " <> calendarRequestFailure err
+    Right response
+      | code < 200 || code >= 300 ->
+          warnAndFallback $ "failed to fetch calendar: HTTP " <> T.pack (show code)
+      | otherwise -> case eitherDecodeStrict (BSL.toStrict (responseBody response)) of
+          Left _ -> warnAndFallback "failed to parse calendar JSON"
+          Right cfg -> pure cfg
+      where
+        code = statusCode (responseStatus response)
+  where
+    warnAndFallback message = do
+      TIO.putStrLn $ "warning: " <> message
       pure emptyCalendarConfig
-    Right bytes -> case eitherDecodeStrict bytes of
-      Left err -> do
-        TIO.putStrLn $ "warning: failed to parse calendar JSON from " <> T.pack url <> ": " <> T.pack err
-        pure emptyCalendarConfig
-      Right cfg -> pure cfg
 
-fetchCalendarBytes :: String -> IO BS.ByteString
-fetchCalendarBytes url = do
+calendarRequestFailure :: SomeException -> Text
+calendarRequestFailure err = case fromException err of
+  Just (InvalidUrlException _ _) -> "invalid URL"
+  Just (HttpExceptionRequest _ ConnectionTimeout) -> "connection timed out"
+  Just (HttpExceptionRequest _ ResponseTimeout) -> "response timed out"
+  Just (HttpExceptionRequest _ (ConnectionFailure _)) -> "connection failed"
+  Just (HttpExceptionRequest _ (InternalException _)) -> "HTTP transport failed"
+  _ -> "request failed"
+
+fetchCalendarResponse :: String -> IO (Response BSL.ByteString)
+fetchCalendarResponse url = do
   clientId <- lookupEnv "CF_ACCESS_CLIENT_ID"
   clientSecret <- lookupEnv "CF_ACCESS_CLIENT_SECRET"
   manager <- newTlsManager
@@ -111,11 +125,7 @@ fetchCalendarBytes url = do
           { requestHeaders = requestHeaders baseRequest ++ accessHeaders
           , responseTimeout = responseTimeoutMicro (5 * 1000000)
           }
-  response <- httpLbs request manager
-  let code = statusCode (responseStatus response)
-  if code >= 200 && code < 300
-    then pure $ BSL.toStrict (responseBody response)
-    else fail $ "calendar API returned status " ++ show code
+  httpLbs request manager
 
 isDayOff :: Day -> CalendarConfig -> Bool
 isDayOff day cfg
